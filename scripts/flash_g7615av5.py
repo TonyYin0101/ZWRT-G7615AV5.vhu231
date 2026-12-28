@@ -367,7 +367,7 @@ def diagnose_bootweb_timeout(host: str, bind_ip: str = "", wait: float = 120.0):
     late, otherwise prints what was found and returns the page class."""
     print("\n[!] 等待 BootWeb 超时。可能是以下两种情况之一：")
     print("    A. BootWeb 已经启动，但网口初始化失败，卡在恢复台里（电脑连不上，只能断电恢复）；")
-    print("    B. BootWeb 没有执行（或执行后立即返回），U-Boot 回落到原厂启动链，原厂系统正在启动。")
+    print("    B. BootWeb 没有执行，或者没读到「进恢复台」标记，原厂系统正在启动。")
     print(f"[*] 先不要断电。继续探测 {host} 最多 {int(wait)} 秒，判断是哪一种...")
     deadline = time.time() + wait
     last_class, last_page = "none", None
@@ -380,7 +380,9 @@ def diagnose_bootweb_timeout(host: str, bind_ip: str = "", wait: float = 120.0):
         cls = classify_web_page(page)
         if cls == "stock":
             print("\n[结论] BootWeb 没接管，原厂已启动。")
-            print(f"       http://{host}/ 返回的是原厂登录页：U-Boot 执行 BootWeb 失败后回落到了原厂系统（情况 B）。")
+            print(f"       http://{host}/ 返回的是原厂登录页（情况 B）。")
+            print("       还没刷固件时，BootWeb 的「进恢复台」标记能用 3 次启动，用完就启动原厂；")
+            print("       刚装完就直接进原厂，说明 BootWeb 没有执行，或者没读到这个标记。")
             print("       原厂系统完好（kernel1 只读保留），断电重启也会回到原厂。")
             print("       请不要反复重试 [1]/[2]。请先把本窗口输出（先打码序列号、MAC、Telnet 账号）")
             print("       和上面打印的 BOOT 版本反馈到 issue。")
@@ -409,7 +411,8 @@ def diagnose_bootweb_timeout(host: str, bind_ip: str = "", wait: float = 120.0):
         print("        1. 网线是否插在 LAN2/LAN3/LAN4（不要插 2.5G 口），电脑网卡是否仍是 192.168.1.100/24；")
         print(f"        2. 运行 ping -n 10 {host} 和 arp -a，保存结果；")
         print("        3. 面板上哪些灯常亮、哪些在闪；")
-        print("       然后断电重启，记录重启后是否回到原厂，再把以上信息反馈到 issue。")
+        print("       然后断电重启，等 1 分钟再打开网页。还没刷固件时，前 3 次启动都会进 BootWeb，")
+        print("       所以可能要断电重启 3 次才会回到原厂。请把每次重启的结果和以上信息一起反馈到 issue。")
     return last_class
 
 

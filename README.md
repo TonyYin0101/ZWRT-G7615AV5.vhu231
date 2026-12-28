@@ -34,6 +34,7 @@
 
 > ⚠️ **BootWeb 目前按实验性功能提供，不再默认推荐**：
 > - 已发布的 BootWeb 按键入口是空函数，按键进不了恢复台（见[第三节](#三zte-bootweb-日常救砖双系统切回原厂与卸载还原实验性)）；
+> - 2026-12-28 修了「装完 BootWeb 却回到原厂」的一个原因（[#15](https://github.com/vhu231/ZWRT-G7615AV5/issues/15)，说明见[第六节](#六常见问题与进阶用法)的「BootWeb 装完又回到原厂」），只用模拟运行验证过，还没有上真机；
 > - 我们的台架没有在 BootWeb 布局下做过完整验收，"已装过 BootWeb 再走模式 `[3]`"、传统布局改成 BootWeb 也都没有验证过；
 > - 修好按键入口的 BootWeb 经过上机验证后，会再评估是否恢复推荐。
 
@@ -291,6 +292,7 @@ zte-boot bootweb && reboot
 - **仅刷入 BootWeb 恢复台不自动刷固件（实验性）**：双击运行 `刷入BootWeb恢复台_G7615AV5.bat`（若无需本地备份可加 `--skip-backup` 参数，约 25 秒直进 `http://192.168.1.1/`）。
 - **BOOT 版本检查**：写 U-Boot 启动参数前（模式 `[1]`/`[2]`/`[3]` 都会），脚本从备份的 `mtd1_u-boot.bin` 里读出 BOOT 版本并打印。目前只在 `V3.0.6P1N6` 上实测过；其他版本或读不到版本（例如用了 `--skip-backup`）时，要输入 `yes` 才继续。无人值守运行可加 `--allow-unverified-boot` 跳过确认。
 - **BootWeb 超时诊断**：刷入 BootWeb 后若 75 秒内没上线，脚本不再打印报错堆栈，而是继续探测约 2 分钟：若 `http://192.168.1.1/` 出现原厂登录页，提示「BootWeb 没接管，原厂已启动」；始终连不上时列出要检查和反馈的信息（网口、`ping`、`arp -a`、指示灯）。
+- **BootWeb 装完又回到原厂**：原版 BootWeb 在网页起来之前就把「进恢复台」标记清掉了。这时只要再重启一次，它发现没有 ZWRT 固件、而原厂 `kernel1` 有效，就会直接启动原厂，除非重新安装否则进不了恢复台。现在的 `tools/bootweb-g7615av5.uImage`（网页上显示版本 `2.0b`，SHA-256 `75b7eaaead733b4a5caee00127ad19eb66fa87c5d665ee211dbc27a8b72d6fe5`）改成：**闪存里没有有效的 ZWRT 固件时，标记能用 3 次启动，第 4 次才回原厂**，重建 UBI 也不再清掉标记；固件刷好以后行为不变。所以没刷固件时重启可能还是进 BootWeb，和网页上「重启默认进原厂」的提示不一致；想马上回原厂，点网页里的「引导进入原厂系统（保留 BootWeb）」。改法见 `scripts/patch_bootweb_boot_flag.py`。不建议用改 `kernel1` 字节的办法绕过：那样 BootWeb 就不会再自动退回原厂。独立的 `tools\ZTE-BootWeb刷机工具.exe`，以及 `v2026.12.28-ae92444587` 和更早 Release 附件里的 BootWeb 仍是原版（`v2.0`）。
 - **直接运行 Python 脚本时的模式**：不带 `--menu` 时脚本默认走 BootWeb（模式 `[1]`），所以上面的命令都显式加了 `--legacy-initramfs`（模式 `[3]`）；想用 BootWeb 时去掉这个参数。
 - **自行在 Linux / WSL 从源码复现编译**（与 GitHub Actions 同一套流程）：
   ```powershell
