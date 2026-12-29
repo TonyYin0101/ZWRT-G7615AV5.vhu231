@@ -134,8 +134,24 @@ zte-boot bootweb && reboot
   - ZWRT 已经装进统一 `ubi` 之后，**不要执行 `zte-boot oem`，也不要点 BootWeb 网页里的「引导进入原厂系统（保留 BootWeb）」**。原厂 V3.0.6P3N3 的启动脚本会把最后 49 MiB（原厂 `plugin_data`）重新格式化，而这一段现在属于 ZWRT 的 `ubi`，之后 ZWRT 很可能无法启动。这一点是从原厂启动脚本里看出来的，没有实机验证；其他原厂版本没有查过。要回原厂，请按下面的步骤先还原分区。
 - **彻底恢复原厂分区并卸载 BootWeb**：
   1. `mtd0 ~ mtd7`（含引导、校准及原厂主系统 `kernel1`）从未被改动，无需还原；
-  2. 若曾执行过「重建 UBI」，在 BootWeb 网页展开 **「展开原厂分区还原列表」**，依次选齐 `backups\` 目录下的 `mtd8_kernel2.bin`、`mtd9_osgi1.bin`、`mtd10_osgi2.bin`、`mtd11_plugin_data.bin`，点击 **「上传并还原」** 自动写回并逐页校验；
-  3. 点击 **「卸载 BootWeb 并恢复原厂引导」**，校验 `kernel1` 通过后将自动恢复原厂 U-Boot 环境变量并清空 `middle` 分区，重启彻底回到出厂状态。
+  2. 若曾执行过「重建 UBI」，先把 `kernel2`、`osgi1`、`osgi2`、`plugin_data` 写回去。推荐在电脑上用脚本做，`v2.0` 和 `2.0b` 的 BootWeb 都能用：
+     ```powershell
+     # 只检查，不写入
+     python scripts\restore_stock_bootweb.py --bind-ip 192.168.1.100 --backup-dir backups\<这台机器的备份目录>
+     # 检查全部通过后，加上 --write 开始还原
+     python scripts\restore_stock_bootweb.py --bind-ip 192.168.1.100 --backup-dir backups\<这台机器的备份目录> --write
+     ```
+     脚本按分区名找文件，确认里面是原厂数据，去掉备份里的坏块，四个分区都通过检查才开始擦写；
+  3. **还原没有全部成功之前，不要重启或断电，也不要点「卸载 BootWeb」和「引导进入原厂系统」**：这时闪存里已经没有能启动的 ZWRT，重启多半直接进原厂，回不到恢复台；
+  4. 全部成功后，点击 **「卸载 BootWeb 并恢复原厂引导」**，校验 `kernel1` 通过后将自动恢复原厂 U-Boot 环境变量并清空 `middle` 分区，重启彻底回到出厂状态。它只检查 `kernel1` 的头部，不检查别的分区有没有还原好。
+
+> ⚠️ **不要用 `v2.0` / `2.0b` 网页里的「上传并还原」**（[#33](https://github.com/vhu231/ZWRT-G7615AV5/issues/33)）：
+> - 网页的分区编号比原厂和备份文件名小 1（网页的 `mtd7 kernel2` 对应 `mtd8_kernel2.bin`）。按编号选会把 `kernel1` 的文件写进 `kernel2`，而且没有提示；
+> - 备份文件里坏块的位置保留着（内容全是 0），网页却要求文件里不含坏块。分区里有坏块时会报「存在坏块，有效容量不足」；文件末尾是空的时候还会错开一块写进去，仍然显示成功。
+>
+> `2.0c` 的网页已经改好：按分区名核对文件，自动去掉坏块，全部检查通过才开始擦写。脚本和 `2.0c` 都只在模拟闪存上用真实的 BootWeb 代码验证过，还没有上真机。**已经在恢复台里等着还原的机器不用更新 BootWeb，直接用脚本**，更新要重启才生效。
+
+> **原厂用得到哪些分区**：原厂系统有两套，第 1 套是 `kernel1` + `osgi1`，第 2 套是 `kernel2` + `osgi2`，平时只跑其中一套。备份目录的 `proc_cmdline.txt` 里写着 `root=/dev/mtdblock12` 是第 1 套，`mtdblock13` 是第 2 套。用第 1 套的机器，`kernel2` / `osgi2` 只是备用；用第 2 套的机器，这两个没还原好就不要卸载 BootWeb。`plugin_data` 不是原厂格式时，原厂启动脚本会重新格式化它。以上来自备份和原厂 V3.0.6P3N3 的启动脚本，没有实机验证。
 
 ---
 
@@ -293,7 +309,7 @@ zte-boot bootweb && reboot
 - **仅刷入 BootWeb 恢复台不自动刷固件（实验性）**：双击运行 `刷入BootWeb恢复台_G7615AV5.bat`（若无需本地备份可加 `--skip-backup` 参数，约 25 秒直进 `http://192.168.1.1/`）。
 - **BOOT 版本检查**：写 U-Boot 启动参数前（模式 `[1]`/`[2]`/`[3]` 都会），脚本从备份的 `mtd1_u-boot.bin` 里读出 BOOT 版本并打印。目前只在 `V3.0.6P1N6` 上实测过；其他版本或读不到版本（例如用了 `--skip-backup`）时，要输入 `yes` 才继续。无人值守运行可加 `--allow-unverified-boot` 跳过确认。
 - **BootWeb 超时诊断**：刷入 BootWeb 后若 75 秒内没上线，脚本不再打印报错堆栈，而是继续探测约 2 分钟：若 `http://192.168.1.1/` 出现原厂登录页，提示「BootWeb 没接管，原厂已启动」；始终连不上时列出要检查和反馈的信息（网口、`ping`、`arp -a`、指示灯）。
-- **BootWeb 装完又回到原厂**：原版 BootWeb 在网页起来之前就把「进恢复台」标记清掉了。这时只要再重启一次，它发现没有 ZWRT 固件、而原厂 `kernel1` 有效，就会直接启动原厂，除非重新安装否则进不了恢复台。现在的 `tools/bootweb-g7615av5.uImage`（网页上显示版本 `2.0b`，SHA-256 `75b7eaaead733b4a5caee00127ad19eb66fa87c5d665ee211dbc27a8b72d6fe5`）改成：**闪存里没有有效的 ZWRT 固件时，标记能用 3 次启动，第 4 次才回原厂**，重建 UBI 也不再清掉标记；固件刷好以后行为不变。所以没刷固件时重启可能还是进 BootWeb，和网页上「重启默认进原厂」的提示不一致；想马上回原厂，点网页里的「引导进入原厂系统（保留 BootWeb）」。改法见 `scripts/patch_bootweb_boot_flag.py`。不建议用改 `kernel1` 字节的办法绕过：那样 BootWeb 就不会再自动退回原厂。独立的 `tools\ZTE-BootWeb刷机工具.exe`，以及 `v2026.12.28-ae92444587` 和更早 Release 附件里的 BootWeb 仍是原版（`v2.0`）。
+- **BootWeb 装完又回到原厂**：原版 BootWeb 在网页起来之前就把「进恢复台」标记清掉了。这时只要再重启一次，它发现没有 ZWRT 固件、而原厂 `kernel1` 有效，就会直接启动原厂，除非重新安装否则进不了恢复台。从 `2.0b` 起改成：**闪存里没有有效的 ZWRT 固件时，标记能用 3 次启动，第 4 次才回原厂**，重建 UBI 也不再清掉标记；固件刷好以后行为不变。所以没刷固件时重启可能还是进 BootWeb，和网页上「重启默认进原厂」的提示不一致；想马上回原厂，点网页里的「引导进入原厂系统（保留 BootWeb）」。改法见 `scripts/patch_bootweb_boot_flag.py`。现在的 `tools/bootweb-g7615av5.uImage` 是 `2.0c`（SHA-256 `429dfd311e8f2cd0834c4bc1ebfe75e501df0ad0e9597fb54ee8defa388bb495`），在 `2.0b` 上只改了网页，修正分区还原（[#33](https://github.com/vhu231/ZWRT-G7615AV5/issues/33)），见 `scripts/patch_bootweb_restore_page.py`。不建议用改 `kernel1` 字节的办法绕过：那样 BootWeb 就不会再自动退回原厂。独立的 `tools\ZTE-BootWeb刷机工具.exe`，以及 `v2026.12.28-ae92444587` 和更早 Release 附件里的 BootWeb 仍是原版（`v2.0`）。
 - **直接运行 Python 脚本时的模式**：不带 `--menu` 时脚本默认走 BootWeb（模式 `[1]`），所以上面的命令都显式加了 `--legacy-initramfs`（模式 `[3]`）；想用 BootWeb 时去掉这个参数。
 - **自行在 Linux / WSL 从源码复现编译**（与 GitHub Actions 同一套流程）：
   ```powershell
