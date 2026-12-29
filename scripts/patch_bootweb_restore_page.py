@@ -24,7 +24,7 @@ ORIG_SHA256 = "75b7eaaead733b4a5caee00127ad19eb66fa87c5d665ee211dbc27a8b72d6fe5"
 
 # good(): one byte never fits, BootWeb answers with the size it expects before it erases anything.
 # prep(): returns the upload, one block for each of the g good blocks.
-#         Same checks as scripts/restore_stock_bootweb.py.
+#         The main checks of scripts/restore_stock_bootweb.py (no room for SHA-256 and the header CRCs).
 HELPERS = """
 var B=131072,K='。请保持通电，不要重启，也不要卸载 BootWeb。';
 function good(p){return fetch('/api/restore_mtd?mtd='+p.idx,{method:'POST',body:new Blob(['x'])}).then(r=>r.json()).then(function(j){
@@ -33,7 +33,7 @@ function crc(u,b){var c,i,j,k,a,T=[];for(i=0;i<256;i++){for(c=i,j=8;j--;)c=c&1?c
 for(c=-1,k=0;k<u.length;k++)for(a=new Uint8Array(b,u[k]*B,B),i=k?0:576;i<B;i++)c=T[(c^a[i])&255]^c>>>8;return ~c>>>0;}
 function prep(p,b,g){var n=b.byteLength/B,u=[],i,t,h,v=0,d=new DataView(b);
 function W(i){return new Uint32Array(b,i*B,B/4);}function ff(x){return x===4294967295;}function no(s){throw p.name+' 的文件'+s;}
-if(n!==p.size/B&&n!==g)no('长度不对');for(i=0;i<n;i++)if(W(i).some(Boolean))u.push(i);if(!u.length)no('是空的');
+if(n!==p.size/B&&n!==g)no('长度不对');for(i=0;i<n;i++)if(W(i).some(Boolean))u.push(i);if(n-u.length>40)no('缺数据');
 if(p.name==='kernel2'){h=W(u[0]);t=h[86]/B;
 if(h[0]!==0x99999999||h[1]!==0x44444444||t%1||t<43||t>u.length)no('不是原厂内核，或缺数据');
 u=u.slice(0,t);if(crc(u,b)!==h[84]&&!u.slice(42).every(i=>(W(i)[0]&65535)===0x1985))no('校验不对');}

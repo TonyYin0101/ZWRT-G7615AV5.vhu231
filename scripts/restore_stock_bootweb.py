@@ -26,13 +26,14 @@ import sys
 import zlib
 from pathlib import Path
 
-from flash_g7615av5 import bootweb_http_request, probe_bootweb_info
+from flash_g7615av5 import bootweb_http_request, probe_bootweb_info, resolve_bind_ip
 
 BLOCK = 0x20000
 FF_BLOCK = b"\xff" * BLOCK
 SIZES = {"kernel2": 0x3000000, "osgi1": 0x2C00000, "osgi2": 0x2C00000, "plugin_data": 0x3100000}
 VOLUMES = {"osgi1": b"osgi_ubifs", "osgi2": b"osgi_ubifs", "plugin_data": b"plugin_ubifs"}
 KNOWN_VERSIONS = ("v2.0", "2.0b", "2.0c")
+MAX_BAD_BLOCKS = 40      # SPI-NAND of this size: at least 2008 of 2048 blocks are good. More zero blocks are lost data.
 
 SLOT_MAGIC = bytes.fromhex("999999994444444455555555aaaaaaaa")
 SLOT_ROOTFS = 0x540000   # start of the JFFS2 rootfs in a kernel slot
@@ -118,6 +119,8 @@ class Partition:
         self.short_blocks = len(data) // BLOCK if len(data) != SIZES[name] else 0
         if self.short_blocks:
             self.bad_in_file += SIZES[name] // BLOCK - self.short_blocks
+        if self.bad_in_file > MAX_BAD_BLOCKS:
+            raise CheckError(f"有 {self.bad_in_file} 块全是 0 或者缺失，不可能都是坏块，文件不完整")
         if name == "kernel2":
             self.blocks, self.note = check_slot(blocks)
             self.min_blocks = len(self.blocks)
@@ -197,6 +200,10 @@ def main() -> int:
     ap.add_argument("--only", default=",".join(SIZES), help="只处理这些分区，逗号分隔（默认全部四个）")
     ap.add_argument("--write", action="store_true", help="检查全部通过后写入闪存")
     args = ap.parse_args()
+    try:
+        args.bind_ip = resolve_bind_ip(args.bind_ip, args.ip)
+    except OSError:
+        pass  # no network: the BootWeb check below reports it
 
     backup_dir = Path(args.backup_dir)
     names = [n.strip() for n in args.only.split(",") if n.strip()]
@@ -237,7 +244,10 @@ def main() -> int:
             idx = int(entry["idx"])
             good = query_good_blocks(args.ip, idx, name, args.bind_ip)
             images[name] = (idx, part.image_for(good))
-            print(f"[OK] {name}：共 {SIZES[name] // BLOCK} 块，现在有 {SIZES[name] // BLOCK - good} 个坏块，数据放得下")
+            bad = SIZES[name] // BLOCK - good
+            print(f"[OK] {name}：共 {SIZES[name] // BLOCK} 块，现在有 {bad} 个坏块，数据放得下")
+            if part.bad_in_file > bad:
+                print("     [!] 备份里的坏块比现在多。如果备份目录里没有 SHA256SUMS.txt，文件可能不完整，先把输出发到 issue。")
         except (CheckError, OSError, RuntimeError, ValueError) as e:
             failed = True
             print(f"[X]  {name}：{e}")
