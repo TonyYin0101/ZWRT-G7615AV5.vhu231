@@ -2,7 +2,7 @@
 
 基于 [fxfall/ZWRT](https://github.com/fxfall/ZWRT)（ImmortalWrt `25.12-SNAPSHOT` + **Linux 7.3** + **ZFP V4.0 全栈硬件加速**），面向 **中国移动 ZTE ZXHN G7615AV5（FTTR 主网关，vid=104，256 MiB SPI-NAND）** 打造的**免拆机纯 Telnet 自动化全分区备份与刷机套件**（另附实验性的 `ZTE-BootWeb` 网页版 U-Boot 恢复台），统一内置 **高大全版（Full，无 iStore）** 预编译固件与全套免拆工具。
 
-> 📦 **固件更新位置**：新固件在 **[ZWRT-Mod 的 Releases](https://github.com/vhu231/ZWRT-Mod/releases)** 发布，并同步到本仓库的 [Releases](https://github.com/vhu231/ZWRT-G7615AV5/releases) 和 [`firmware/`](firmware) 目录，两边是同一份文件。`firmware/` 里现在是 [`v2026.12.28-ae92444587`](https://github.com/vhu231/ZWRT-G7615AV5/releases/tag/v2026.12.28-ae92444587)，更新内容、升级步骤和实测结果都写在[更新日志](changelog/v2026.12.28-ae92444587.md)里，所有版本的日志在 [`changelog/`](changelog)。
+> 📦 **固件更新位置**：新固件在 **[ZWRT-Mod 的 Releases](https://github.com/vhu231/ZWRT-Mod/releases)** 发布，并同步到本仓库的 [Releases](https://github.com/vhu231/ZWRT-G7615AV5/releases) 和 [`firmware/`](firmware) 目录，两边是同一份文件。`firmware/` 里现在是 [`v2026.12.29-2d7fe85ee1`](https://github.com/vhu231/ZWRT-G7615AV5/releases/tag/v2026.12.29-2d7fe85ee1)，更新内容、升级步骤和实测结果都写在[更新日志](changelog/v2026.12.29-2d7fe85ee1.md)里，所有版本的日志在 [`changelog/`](changelog)。
 >
 > **已经在用 ZWRT 的机器升级**：先升级全部 Lite 从光猫，最后升级主光猫。**建议不保留配置**，从 `v2026.12.21-86eb748cca` 或更早的版本升级时尤其如此（Mesh 从 `zte-meshd` 换成了 `zmesh`）。升级前先备份配置，并记下 PON 的 SN / LOID / 密码、宽带账号和 Wi-Fi 设置；PON 发光总开关默认是**开**，所以升级后先拔着光纤，填好 SN 和 PON 模式再插上。
 
@@ -162,7 +162,7 @@ zte-boot bootweb && reboot
 两台直接用短光纤对接时光太强：实测从光猫收光约 `-6 dBm`，超过 GPON B+ 的过载上限 `-8 dBm`。建议每跳主从之间总衰减 **13～15 dB**（1:8 分光器，或加 10 dB 固定衰减器，使收光落在 `-13 ~ -20 dBm` 最佳区间）。从光猫的收发光可在主光猫 Mesh 拓扑 / 节点卡片、FTTR 概览页与 `ubus call zte.fttr status` 中查看（已自动隐藏无效的 `-40 dBm` 占位值），偏强或弱光时给出分级提示。
 
 ### 3. ZWRT-Mod 与上游 `fxfall/ZWRT` 的区别及上游 PR 进度
-本仓库当前固件 `v2026.12.28-ae92444587` 由 **[vhu231/ZWRT-Mod](https://github.com/vhu231/ZWRT-Mod)** 编译，标签末尾的 10 位哈希就是所用的提交；它合入到哪个上游提交，见[更新日志](changelog/v2026.12.28-ae92444587.md)。
+本仓库当前固件 `v2026.12.29-2d7fe85ee1` 由 **[vhu231/ZWRT-Mod](https://github.com/vhu231/ZWRT-Mod)** 编译，标签末尾的 10 位哈希就是所用的提交；它合入到哪个上游提交，见[更新日志](changelog/v2026.12.29-2d7fe85ee1.md)。
 
 我们的改动按主题拆成 PR 提给上游，部分由上游维护者改写成自己的提交合入，原 PR 因此显示为“已关闭”而不是“已合并”。下表是 2026-12-22 的情况，之后的进度见[我们提交的 PR](https://github.com/fxfall/ZWRT/pulls?q=author%3Avhu231)：
 
@@ -220,7 +220,7 @@ zte-boot bootweb && reboot
 | 原厂 G1615：注册、状态和客户端查询、ACD 查询应答 | 通过 |
 | 解绑、恢复自动接入、从光猫重启后恢复 802.11r（G100P 台架） | 通过 |
 
-当前版本 `v2026.12.28-ae92444587` 在 2026-12-28 抽查了改动过的部分：保留配置升级后从光猫重新上线，自检没有失败项；手机 5G（160 MHz）下行 791–1040 Mbit/s，上行 570–751 Mbit/s；手机息屏后再通信没有丢包。其余项目没有重测。
+当前版本 `v2026.12.29-2d7fe85ee1` 在 2026-12-29 抽查了改动过的部分：保留配置升级后从光猫（包括原厂 G1615）重新上线，自检没有失败项；手机 5G（160 MHz）下行 1024 Mbit/s，上行 621 Mbit/s。其余项目没有重测。
 
 更早的 `v2026.12.23-289535d904`：2026-12-23 在台架上抽查了改动过的部分。保留配置升级后配置不变，G7615AV5 Lite 和原厂 G1615 都重新上线，自检没有失败项，从光猫上行 936、下行 941 Mbit/s。其余项目没有重测，看 `v2026.12.23-facb2be91b` 的结果。
 
@@ -254,6 +254,7 @@ zte-boot bootweb && reboot
 
 | 固件版本 | 升级方式 | 验证机器 | 验收状态 |
 | :--- | :--- | :--- | :--- |
+| [`v2026.12.29-2d7fe85ee1`](https://github.com/vhu231/ZWRT-G7615AV5/releases/tag/v2026.12.29-2d7fe85ee1) Full + Lite | 从 `v2026.12.28-ae92444587` 执行 `sysupgrade`，**保留配置** | 台架主光猫 1 台（Full）、从光猫 2 台（Lite，分别接 G7615AV5 和 G100P 主光猫） | ✅ 从光猫重新上线，没有内核告警 |
 | [`v2026.12.28-ae92444587`](https://github.com/vhu231/ZWRT-G7615AV5/releases/tag/v2026.12.28-ae92444587) Full + Lite | 从 `v2026.12.28-9ec01a2c8a` 执行 `sysupgrade`，**保留配置** | 台架主光猫 1 台（Full）、从光猫 2 台（Lite，分别接 G7615AV5 和 G100P 主光猫） | ✅ 从光猫重新上线，没有内核告警 |
 | [`v2026.12.28-9ec01a2c8a`](https://github.com/vhu231/ZWRT-G7615AV5/releases/tag/v2026.12.28-9ec01a2c8a) Full + Lite | 从发布前的测试版执行 `sysupgrade`，**保留配置** | 台架主光猫 1 台（Full）、从光猫 2 台（Lite，分别接 G7615AV5 和 G100P 主光猫） | ✅ 从光猫重新上线，上线后误码不再增加，没有内核告警 |
 | [`v2026.12.27-68b3ef6949`](https://github.com/vhu231/ZWRT-G7615AV5/releases/tag/v2026.12.27-68b3ef6949) Full + Lite | 从 `v2026.12.27-3cba3b9270` 执行 `sysupgrade`，**保留配置** | 台架主光猫 1 台（Full）、从光猫 2 台（Lite，分别接 G7615AV5 和 G100P 主光猫） | ✅ 从光猫重新上线，误码 0，没有内核告警 |
