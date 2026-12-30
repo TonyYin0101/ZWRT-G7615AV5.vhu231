@@ -15,7 +15,7 @@ if __name__ == "__main__":
 
 from restore_stock_bootweb import (
     BLOCK, FF_BLOCK, SIZES, SLOT_MAGIC, UBI_LAYOUT_VOLUME, VOLUMES,
-    CheckError, Partition, ubi_crc,
+    VTBL_RECORD, VTBL_SLOTS, CheckError, Partition, header_ok, layout_offsets_ok, record_name,
 )
 
 
@@ -102,25 +102,15 @@ def read_manifest(directory):
 
 # Linux drivers/mtd/ubi/ubi-media.h. These are observations about stored
 # records only. Never pick a volume, reconstruct an image or authorize a write.
-VTBL_RECORD = 172
-VTBL_SLOTS = 128
 KNOWN_NAMES = {v: v.decode("ascii") for v in (*VOLUMES.values(), b"kernel", b"rootfs", b"rootfs_data")}
 
 
-def header_ok(header, magic):
-    return (len(header) == 64 and header[:4] == magic and header[4] == 1
-            and ubi_crc(header[:60]) == int.from_bytes(header[60:], "big"))
-
-
 def record_label(record):
-    if ubi_crc(record[:-4]) != int.from_bytes(record[-4:], "big"):
-        return "校验异常"
-    if record[:4] == b"\0" * 4:
-        return "空" if not record[:-4].strip(b"\0") else "字段异常"
-    length = int.from_bytes(record[14:16], "big")
-    if not 1 <= length <= 127 or record[16 + length] or b"\0" in record[16:16 + length]:
-        return "字段异常"
-    return KNOWN_NAMES.get(bytes(record[16:16 + length]), "其他")
+    try:
+        name = record_name(record)
+    except CheckError as exc:
+        return str(exc)
+    return KNOWN_NAMES.get(name, "其他") if name else "空"
 
 
 def layout_summary(data):
@@ -147,7 +137,7 @@ def layout_summary(data):
         if kind != "EC":
             continue
         vid, start = struct.unpack_from(">II", block, 16)
-        if not (64 <= vid and vid + 64 <= start and start + VTBL_RECORD * VTBL_SLOTS <= BLOCK):
+        if not layout_offsets_ok(vid, start):
             bad_offsets += 1
             continue
         header = block[vid:vid + 64]

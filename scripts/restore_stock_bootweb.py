@@ -26,7 +26,7 @@ import sys
 import zlib
 from pathlib import Path
 
-from flash_g7615av5 import bootweb_http_request, probe_bootweb_info, resolve_bind_ip
+from flash_g7615av5 import WRITE_SIZE, bootweb_http_request, probe_bootweb_info, resolve_bind_ip
 
 BLOCK = 0x20000
 FF_BLOCK = b"\xff" * BLOCK
@@ -79,28 +79,114 @@ def check_slot(blocks: list[bytes]) -> tuple[list[bytes], str]:
     raise CheckError("固件镜像 CRC 不对（文件损坏，或者少了数据块）")
 
 
+# Linux drivers/mtd/ubi/ubi-media.h and vtbl.c. With 128 KiB eraseblocks
+# the layout holds the full 128 records, including CRC-protected empty slots.
+VTBL_RECORD = 172
+VTBL_SLOTS = 128
+VTBL_BYTES = VTBL_RECORD * VTBL_SLOTS
+
+
+def header_ok(header: bytes, magic: bytes) -> bool:
+    return (len(header) == 64 and header[:4] == magic and header[4] == 1
+            and ubi_crc(header[:60]) == int.from_bytes(header[60:], "big"))
+
+
+def layout_offsets_ok(vid: int, data: int) -> bool:
+    # The VID may be in a subpage. Data follows at the next complete page.
+    start = (vid + 64 + WRITE_SIZE - 1) // WRITE_SIZE * WRITE_SIZE
+    return 64 <= vid and vid % 4 == 0 and data == start and data + VTBL_BYTES <= BLOCK
+
+
+def record_name(record: bytes) -> bytes:
+    if ubi_crc(record[:-4]) != int.from_bytes(record[-4:], "big"):
+        raise CheckError("校验异常")
+    if record[:4] == b"\0" * 4:
+        if any(record[:-4]):
+            raise CheckError("字段异常")
+        return b""
+    length = int.from_bytes(record[14:16], "big")
+    if not 1 <= length <= 127 or record[16 + length] or b"\0" in record[16:16 + length]:
+        raise CheckError("字段异常")
+    return bytes(record[16:16 + length])
+
+
+def check_volume_table(name: str, table: bytes, leb_size: int) -> int:
+    names = set()
+    total = 0
+    for index in range(VTBL_SLOTS):
+        record = table[index * VTBL_RECORD:(index + 1) * VTBL_RECORD]
+        try:
+            volume = record_name(record)
+        except CheckError as exc:
+            raise CheckError(f"UBI 卷表记录 {index} {exc}") from exc
+        if index == 0 and volume != VOLUMES[name]:
+            label = volume.decode("ascii") if volume in (b"", b"kernel", b"rootfs", b"rootfs_data") else "其他"
+            raise CheckError(f"UBI 里的卷是 {label!r}，不是原厂的 {VOLUMES[name].decode()!r}")
+        if not volume:
+            continue
+        reserved, alignment, pad, kind, updating = struct.unpack_from(">IIIBB", record)
+        if (volume in names or not 1 <= alignment <= leb_size
+                or (alignment != 1 and alignment % WRITE_SIZE) or pad != leb_size % alignment
+                or kind not in (1, 2) or updating):
+            raise CheckError(f"UBI 卷表记录 {index} 异常或更新未完成")
+        names.add(volume)
+        total += reserved
+    return total
+
+
 def check_ubi(name: str, blocks: list[bytes]) -> tuple[int, str]:
-    """Returns how many blocks the volumes need."""
-    used = reserved = 0
-    volume = None
+    """Require unambiguous stock layout evidence before contacting BootWeb."""
+    used = 0
+    offsets = table = None
+    image_seq = 0
+    seen = set()
     for no, b in enumerate(blocks):
         if b == FF_BLOCK:
             continue
-        if b[:4] != b"UBI#" or ubi_crc(b[:60]) != struct.unpack_from(">I", b, 60)[0]:
+        if not header_ok(b[:64], b"UBI#"):
             raise CheckError(f"第 {no} 个有效块不是 UBI 数据")
-        vid_off, data_off = struct.unpack_from(">II", b, 16)
-        if b[vid_off : vid_off + 4] != b"UBI!":
+        vid, data, seq = struct.unpack_from(">III", b, 16)
+        # Older EC headers may use sequence zero. Check even unmapped PEBs.
+        if image_seq and seq and image_seq != seq:
+            raise CheckError("同一分区出现不同的 UBI 镜像序号")
+        image_seq = image_seq or seq
+        if not layout_offsets_ok(vid, data) or (offsets and offsets != (vid, data)):
+            raise CheckError(f"第 {no} 个有效块的 UBI 偏移异常")
+        offsets = (vid, data)
+        header = b[vid:vid + 64]
+        if header == b"\xff" * 64:
             continue
+        if not header_ok(header, b"UBI!"):
+            raise CheckError(f"第 {no} 个有效块的 UBI VID 头异常")
         used += 1
-        if volume is None and struct.unpack_from(">I", b, vid_off + 8)[0] == UBI_LAYOUT_VOLUME:
-            reserved = struct.unpack_from(">I", b, data_off)[0]
-            volume = b[data_off + 16 : data_off + 144].split(b"\0")[0]
-    if volume is None:
+        volume, lnum = struct.unpack_from(">II", header, 8)
+        key = (volume, lnum, struct.unpack_from(">Q", header, 40)[0])
+        if key in seen:
+            raise CheckError("UBI 逻辑块和序号重复")
+        seen.add(key)
+        if volume != UBI_LAYOUT_VOLUME:
+            continue
+        # The layout is a dynamic internal volume with UBI_COMPAT_REJECT.
+        if lnum not in (0, 1) or header[5] != 1 or header[7] != 5:
+            raise CheckError(f"第 {no} 个有效块的 UBI 卷表头异常")
+        size, used_ebs, pad, crc = struct.unpack_from(">IIII", header, 20)
+        copied = header[6]
+        if (used_ebs or pad or copied not in (0, 1)
+                or (not copied and (size or crc))
+                or (copied and (not VTBL_BYTES <= size <= BLOCK - data or ubi_crc(b[data:data + size]) != crc))):
+            raise CheckError(f"第 {no} 个有效块的 UBI 卷表数据异常")
+        candidate = b[data:data + VTBL_BYTES]
+        if table is not None and candidate != table:
+            raise CheckError("UBI 卷表记录不一致，无法确认原厂布局")
+        table = candidate
+    if table is None:
         raise CheckError("UBI 里没有卷表（可能是重建 UBI 之后才做的备份）")
-    if volume != VOLUMES[name]:
-        raise CheckError(f"UBI 里的卷是 {volume.decode('ascii', 'replace')!r}，不是原厂的 {VOLUMES[name].decode()!r}")
-    # layout volume (2), wear levelling and atomic LEB change (1 each)
-    return max(reserved + 4, used), f"原厂 UBI（{volume.decode()}），{used} 块有数据"
+    reserved = check_volume_table(name, table, BLOCK - offsets[1])
+    # Layout volume (2), wear levelling and atomic LEB change (1 each).
+    minimum = max(reserved + 4, used)
+    if minimum > len(blocks):
+        raise CheckError("UBI 卷表所需块数超过备份中的有效块数")
+    return minimum, f"原厂 UBI（{VOLUMES[name].decode()}），{used} 块有数据"
 
 
 def ubi_block_is_empty(b: bytes) -> bool:
@@ -200,11 +286,6 @@ def main() -> int:
     ap.add_argument("--only", default=",".join(SIZES), help="只处理这些分区，逗号分隔（默认全部四个）")
     ap.add_argument("--write", action="store_true", help="检查全部通过后写入闪存")
     args = ap.parse_args()
-    try:
-        args.bind_ip = resolve_bind_ip(args.bind_ip, args.ip)
-    except OSError:
-        pass  # no network: the BootWeb check below reports it
-
     backup_dir = Path(args.backup_dir)
     names = [n.strip() for n in args.only.split(",") if n.strip()]
     if not backup_dir.is_dir() or not names or any(n not in SIZES for n in names):
@@ -225,6 +306,14 @@ def main() -> int:
             failed = True
             print(f"[X]  {label}：{e}")
     print_slot(backup_dir)
+    if failed:
+        print("备份未通过本地检查。未连接设备，也未写入数据。请保留原件。")
+        return 1
+
+    try:
+        args.bind_ip = resolve_bind_ip(args.bind_ip, args.ip)
+    except OSError:
+        pass  # no network: the BootWeb check below reports it
 
     print("\n=== 2. 检查 BootWeb ===")
     info = probe_bootweb_info(args.ip, bind_ip=args.bind_ip, timeout=5.0)

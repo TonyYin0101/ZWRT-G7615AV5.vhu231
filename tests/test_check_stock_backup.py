@@ -42,6 +42,8 @@ def sample_volume(name, data_offset=4096):
 def sample_layout(names, lnum=0):
     block = sample_volume(b"")
     block[4] = block[2048 + 4] = 1
+    block[2048 + 5] = 1  # dynamic
+    block[2048 + 7] = 5  # UBI_COMPAT_REJECT
     struct.pack_into(">I", block, 60, stock.ubi_crc(block[:60]))
     struct.pack_into(">I", block, 2048 + 12, lnum)
     struct.pack_into(">I", block, 2048 + 60, stock.ubi_crc(block[2048:2048 + 60]))
@@ -49,7 +51,7 @@ def sample_layout(names, lnum=0):
         off = 4096 + index * 172
         name = names.get(index)
         if name:
-            struct.pack_into(">IIIBBH", block, off, 20, 1, 0, 1, 0, len(name))
+            struct.pack_into(">IIIBBH", block, off, 2, 1, 0, 1, 0, len(name))
             block[off + 16:off + 16 + len(name)] = name
         struct.pack_into(">I", block, off + 168, stock.ubi_crc(block[off:off + 168]))
     return block
@@ -62,13 +64,18 @@ class StockBackupCheck(unittest.TestCase):
         self.directory = Path(tmp.name) / "local" / "MOCK_PRIVATE"
         self.directory.mkdir(parents=True)
         for p in (patch.object(stock, "SLOT_ROOTFS", stock.BLOCK),
-                  patch.dict(check.SIZES, {name: 2 * stock.BLOCK for name in check.SIZES})):
+                  patch.dict(check.SIZES, {name: (2 if name == "kernel2" else 8) * stock.BLOCK
+                                           for name in check.SIZES})):
             p.start()
             self.addCleanup(p.stop)
         self.files = {}
         for number, name in enumerate(check.SIZES, 8):
             path = self.directory / f"mtd{number}_{name}.bin"
-            path.write_bytes(sample_slot() if name == "kernel2" else sample_volume(stock.VOLUMES[name]))
+            if name == "kernel2":
+                path.write_bytes(sample_slot())
+            else:
+                size = 7 if name == "osgi1" else 8
+                path.write_bytes(sample_layout({0: stock.VOLUMES[name]}) + stock.FF_BLOCK * (size - 1))
             self.files[name] = path
         self.manifest = self.directory / "SHA256SUMS.txt"
         self.save_manifest()
@@ -100,6 +107,140 @@ class StockBackupCheck(unittest.TestCase):
             self.files[name] = path.rename(self.directory / f"mtd{i}_{name}.bin")
         self.save_manifest()
         self.assertEqual(self.report(0).count(" | 一致 | 符合"), 4)
+
+    def test_ubi_rejects_corrupt_or_misplaced_layout_evidence(self):
+        # A valid-looking name alone must not qualify a volume table.
+        def pair():
+            return [sample_layout({0: b"osgi_ubifs"}, n) for n in range(2)]
+
+        def rejected(blocks):
+            with self.assertRaises(stock.CheckError):
+                stock.Partition("osgi1", b"".join(blocks) + stock.FF_BLOCK * 6)
+
+        for byte in (60, 2048 + 60, 4096 + 168, 4096 + 172 * 127 + 168):
+            with self.subTest(crc_at=byte):
+                blocks = pair()
+                for block in blocks:
+                    block[byte] ^= 1
+                rejected(blocks)
+        for offset, value in ((4, 2), (2048 + 4, 2), (2048 + 5, 2), (2048 + 7, 0)):
+            with self.subTest(field=offset):
+                blocks = pair()
+                for block in blocks:
+                    block[offset] = value
+                    start = 2048 if offset >= 2048 else 0
+                    struct.pack_into(">I", block, start + 60, stock.ubi_crc(block[start:start + 60]))
+                rejected(blocks)
+        rejected([sample_layout({0: b"osgi_ubifs"}, n) for n in (2, 3)])
+        for vid, data in ((0, 4096), (2048, 2070), (2048, stock.BLOCK - 256),
+                          (0xFFFFFFFF, 4096), (2048, stock.BLOCK)):
+            with self.subTest(vid=vid, data=data):
+                blocks = pair()
+                for block in blocks:
+                    struct.pack_into(">II", block, 16, vid, data)
+                    struct.pack_into(">I", block, 60, stock.ubi_crc(block[:60]))
+                rejected(blocks)
+
+    def test_ubi_whole_record_area_and_order_independence(self):
+        first = sample_layout({0: b"osgi_ubifs"})
+        second = sample_layout({0: b"osgi_ubifs"}, 1)
+        for other in (sample_layout({0: b"kernel"}, 1),
+                      sample_layout({0: b"osgi_ubifs", 1: b"rootfs"}, 1),
+                      sample_layout({0: b"kernel"}, 0)):
+            for a, b in ((first, other), (other, first)):
+                with self.assertRaises(stock.CheckError):
+                    stock.Partition("osgi1", a + b + stock.FF_BLOCK * 6)
+        # A single surviving table, matched LEB 0/1 and erased PEBs are fine.
+        for a, b in ((first, second), (second, first),
+                     (first, stock.FF_BLOCK), (stock.FF_BLOCK, second)):
+            blob = bytes(a + b + stock.FF_BLOCK * 6)
+            part = stock.Partition("osgi1", blob)
+            self.assertEqual(part.image_for(8), blob)
+
+    def test_ubi_record_fields_with_valid_crc(self):
+        for offset, raw in ((0, b"\0" * 4), (0, b"\xff" * 4), (4, b"\0" * 4), (4, b"\0\0\0\2"),
+                            (8, b"\0\0\0\1"), (12, b"\x03"), (13, b"\x01"),
+                            (14, b"\0\x03"), (14, b"\0\x80"), (16 + 10, b"x")):
+            with self.subTest(field=offset, value=raw):
+                b = sample_layout({0: b"osgi_ubifs"})
+                b[4096 + offset:4096 + offset + len(raw)] = raw
+                struct.pack_into(">I", b, 4096 + 168, stock.ubi_crc(b[4096:4096 + 168]))
+                with self.assertRaises(stock.CheckError):
+                    stock.Partition("osgi1", bytes(b) + stock.FF_BLOCK * 7)
+
+    def test_ubi_bad_layout_stops_both_entry_points_before_device_access(self):
+        # Recompute the file digest to isolate UBI validation from the manifest.
+        data = bytearray(self.files["osgi1"].read_bytes())
+        data[2048 + 60] ^= 1
+        self.files["osgi1"].write_bytes(data)
+        self.save_manifest()
+        for detail in (False, True):
+            text = self.report(layout=detail)
+            self.assertEqual(text.count(" | 一致 | 不符合"), 1)
+            self.assertEqual(text.count(" | 一致 | 符合"), 3)
+        argv = ["restore_stock_bootweb.py", "--backup-dir", str(self.directory), "--write"]
+        with patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()), \
+                patch.object(stock, "resolve_bind_ip", side_effect=AssertionError("bind")), \
+                patch.object(stock, "probe_bootweb_info", side_effect=AssertionError("probe")), \
+                patch.object(stock, "bootweb_http_request", side_effect=AssertionError("request")), \
+                patch("builtins.input", side_effect=AssertionError("write confirmation")):
+            self.assertEqual(stock.main(), 1)
+
+    def test_ubi_image_sequence_and_duplicate_vid(self):
+        def make(lnum, image_seq, sqnum, erased=False):
+            b = sample_layout({0: b"osgi_ubifs"}, lnum)
+            struct.pack_into(">I", b, 24, image_seq)
+            struct.pack_into(">I", b, 60, stock.ubi_crc(b[:60]))
+            if erased:
+                b[2048:] = stock.FF_BLOCK[2048:]
+            else:
+                struct.pack_into(">Q", b, 2048 + 40, sqnum)
+                struct.pack_into(">I", b, 2048 + 60, stock.ubi_crc(b[2048:2048 + 60]))
+            return bytes(b)
+
+        first = make(0, 13, 42)
+        for other in (make(1, 14, 43), make(1, 14, 43, True), first):
+            for a, b in ((first, other), (other, first)):
+                with self.assertRaises(stock.CheckError):
+                    stock.Partition("osgi1", a + b + stock.FF_BLOCK * 6)
+        zeros = make(0, 0, 0)
+        with self.assertRaises(stock.CheckError):
+            stock.Partition("osgi1", zeros + zeros + stock.FF_BLOCK * 6)
+        for other in (make(1, 0, 43), make(1, 13, 42), make(0, 13, 43), make(0, 13, 1, True)):
+            for a, b in ((first, other), (other, first)):
+                stock.Partition("osgi1", a + b + stock.FF_BLOCK * 6)
+
+    def test_ubi_layout_vid_geometry_and_copy_data(self):
+        for offset, raw in ((6, b"\x01"), (6, b"\x02"), (20, b"\0\0\0\1"),
+                            (24, b"\0\0\0\3"), (28, b"\0\0\0\1"), (32, b"\0\0\0\1")):
+            with self.subTest(field=offset, value=raw):
+                b = sample_layout({0: b"osgi_ubifs"})
+                b[2048 + offset:2048 + offset + len(raw)] = raw
+                struct.pack_into(">I", b, 2048 + 60, stock.ubi_crc(b[2048:2048 + 60]))
+                with self.assertRaises(stock.CheckError):
+                    stock.Partition("osgi1", bytes(b) + stock.FF_BLOCK * 7)
+        for vid, data in ((512, 2048), (2048, 4096), (2049, 4096), (2048, 4097), (512, 4096)):
+            b = sample_layout({0: b"osgi_ubifs"})
+            b[vid:vid + 64], b[data:data + stock.VTBL_BYTES] = b[2048:2112], b[4096:4096 + stock.VTBL_BYTES]
+            struct.pack_into(">II", b, 16, vid, data)
+            struct.pack_into(">I", b, 60, stock.ubi_crc(b[:60]))
+            blob = bytes(b) + stock.FF_BLOCK * 7
+            if (vid, data) in ((512, 2048), (2048, 4096)):
+                stock.Partition("osgi1", blob)
+            else:
+                with self.assertRaises(stock.CheckError):
+                    stock.Partition("osgi1", blob)
+
+        b = sample_layout({0: b"osgi_ubifs"})
+        b[2048 + 6] = 1
+        length = 22528
+        struct.pack_into(">I", b, 2048 + 20, length)
+        struct.pack_into(">I", b, 2048 + 32, stock.ubi_crc(b[4096:4096 + length]))
+        struct.pack_into(">I", b, 2048 + 60, stock.ubi_crc(b[2048:2048 + 60]))
+        stock.Partition("osgi1", bytes(b) + stock.FF_BLOCK * 7)
+        b[4096 + length - 1] ^= 1
+        with self.assertRaises(stock.CheckError):
+            stock.Partition("osgi1", bytes(b) + stock.FF_BLOCK * 7)
 
     def test_missing_or_incomplete_manifest(self):
         self.manifest.unlink()
