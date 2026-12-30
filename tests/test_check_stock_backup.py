@@ -242,6 +242,67 @@ class StockBackupCheck(unittest.TestCase):
         with self.assertRaises(stock.CheckError):
             stock.Partition("osgi1", bytes(b) + stock.FF_BLOCK * 7)
 
+    def restore_check(self, *extras, valid=False):
+        argv = ["restore_stock_bootweb.py", "--backup-dir", str(self.directory), *extras]
+        table = [{"idx": n, "name": k, "size": v} for n, (k, v) in enumerate(stock.SIZES.items())]
+        device = {"model": "G7615AV5", "version": "2.0c", "parts": table}
+
+        def good_blocks(ip, idx, name, bind_ip):
+            return self.files[name].stat().st_size // stock.BLOCK
+
+        with patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()), \
+                patch("socket.socket", side_effect=AssertionError("device access")), \
+                patch.object(stock, "resolve_bind_ip", return_value="") as bind, \
+                patch.object(stock, "probe_bootweb_info", return_value=device) as probe, \
+                patch.object(stock, "query_good_blocks", side_effect=good_blocks) as good, \
+                patch.object(stock, "bootweb_http_request", side_effect=AssertionError("request")), \
+                patch("builtins.input", side_effect=AssertionError("confirmation")):
+            rc = stock.main()
+        if valid:
+            self.assertEqual(rc, 0)
+            probe.assert_called_once()
+            self.assertGreater(good.call_count, 0)
+        else:
+            bind.assert_not_called()
+            probe.assert_not_called()
+            good.assert_not_called()
+            self.assertEqual(rc, 1)
+
+    def test_restore_manifest_binary_marker_bom_and_checksum(self):
+        lines = "".join(self.records).replace("  mtd", " *mtd")
+        for bom in ("", "\ufeff"):
+            with self.subTest(bom=bool(bom)):
+                self.manifest.write_bytes((bom + lines).encode())
+                self.assertEqual(self.report(0).count("一致 | 符合"), 4)
+                self.restore_check(valid=True)
+                self.manifest.write_bytes((bom + "0" * 64 + lines[64:]).encode())
+                self.assertIn("不符 | 符合", self.report())
+                self.restore_check("--write")
+
+    def test_restore_manifest_missing_ambiguous_or_unreadable(self):
+        self.manifest.unlink()
+        self.restore_check("--write")
+        raw = "".join(self.records).encode()
+        for data in (b"", raw[2:], raw + self.records[1].upper().encode(),
+                     raw + raw, bytes(65537), b"\xff", raw.replace(b"kernel2", b"KERNEL2")):
+            with self.subTest(size=len(data)):
+                self.manifest.write_bytes(data)
+                self.restore_check("--write")
+        self.manifest.write_bytes(self.records[1].encode())
+        self.restore_check("--write")
+        self.restore_check("--only", "osgi1", valid=True)
+
+    def test_restore_rejects_linked_or_ambiguous_partition_files(self):
+        extra = self.directory / "mtd99_OSGI1.bin"
+        extra.write_bytes(self.files["osgi1"].read_bytes())
+        self.restore_check("--write")
+        extra.unlink()
+        os.link(self.files["osgi1"], extra)
+        self.restore_check("--write")
+        extra.unlink()
+        os.link(self.manifest, self.directory / "manifest-copy")
+        self.restore_check("--write")
+
     def test_missing_or_incomplete_manifest(self):
         self.manifest.unlink()
         self.assertEqual(self.report().count("清单缺失"), 4)
@@ -270,7 +331,7 @@ class StockBackupCheck(unittest.TestCase):
         before = {p.name: p.read_bytes() for p in self.directory.iterdir()}
         with patch.object(check, "layout_summary", side_effect=AssertionError("not requested")):
             normal = self.report()
-        with patch.object(check, "read_file", wraps=check.read_file) as reads:
+        with patch.object(stock, "read_file", wraps=stock.read_file) as reads:
             summary = self.report(layout=True)
         self.assertEqual(reads.call_count, 5)
         self.assertEqual(before, {p.name: p.read_bytes() for p in self.directory.iterdir()})
@@ -362,13 +423,13 @@ class StockBackupCheck(unittest.TestCase):
         path = self.files["osgi2"]
         path.write_bytes(bytes(check.SIZES["osgi2"] + 1))
         self.manifest.write_bytes(bytes(65537))
-        with patch.object(check, "read_file", wraps=check.read_file) as read:
+        with patch.object(stock, "read_file", wraps=stock.read_file) as read:
             self.assertIn("大小异常", self.report())
             self.assertEqual({c.args[0] for c in read.call_args_list},
                              set(self.files.values()) - {path})
 
     def test_read_failure_stays_private(self):
-        with patch.object(check, "read_file", side_effect=PermissionError("MOCK_PRIVATE")):
+        with patch.object(stock, "read_file", side_effect=PermissionError("MOCK_PRIVATE")):
             self.assertEqual(self.report().count("文件不可读"), 4)
 
     def test_hard_link_rejected(self):

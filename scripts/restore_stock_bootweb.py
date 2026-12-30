@@ -20,7 +20,9 @@ Usage: restore_stock_bootweb.py --backup-dir backups\\G7615AV5_... [--write]
 import argparse
 import hashlib
 import json
+import os
 import re
+import stat
 import struct
 import sys
 import zlib
@@ -232,21 +234,99 @@ class Partition:
         return b"".join(blocks) + FF_BLOCK * (good_blocks - len(blocks))
 
 
+def is_link(st):
+    return stat.S_ISLNK(st.st_mode) or bool(
+        getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
+def local_directory(raw):
+    if raw.startswith(("\\\\", "//")):
+        raise OSError
+    directory = Path(os.path.abspath(raw))
+    if os.name == "nt":
+        import ctypes
+
+        if not re.fullmatch(r"[A-Za-z]:", directory.drive):
+            raise OSError
+        # Removable, fixed, optical or RAM disk. Reject network and device paths.
+        if ctypes.windll.kernel32.GetDriveTypeW(directory.anchor) not in (2, 3, 5, 6):
+            raise OSError
+    for path in (*reversed(directory.parents), directory):
+        info = path.lstat()
+        if is_link(info) or not stat.S_ISDIR(info.st_mode):
+            raise OSError
+    return directory
+
+
+def regular(path):
+    st = path.lstat()
+    if is_link(st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+        raise OSError
+    return st
+
+
+def read_file(path, st):
+    # Bound the read even if the file grows while it is being checked.
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        if not os.path.samestat(st, os.fstat(stream.fileno())):
+            raise OSError
+        data = stream.read(st.st_size + 1)
+    current = regular(path)
+    if (not os.path.samestat(st, current) or len(data) != st.st_size
+            or st.st_size != current.st_size or st.st_mtime_ns != current.st_mtime_ns):
+        raise OSError
+    return data
+
+
+def read_manifest(directory):
+    path = directory / "SHA256SUMS.txt"
+    try:
+        st = regular(path)
+    except FileNotFoundError:
+        return {}, "清单缺失"
+    except OSError:
+        return {}, "清单不可读"
+    if not 0 < st.st_size <= 64 * 1024:
+        return {}, "格式异常"
+    try:
+        lines = read_file(path, st).decode("utf-8-sig").splitlines()
+    except UnicodeError:
+        return {}, "格式异常"
+    except OSError:
+        return {}, "清单不可读"
+
+    expected = {}
+    seen = set()
+    for line in lines:
+        match = re.fullmatch(r"([a-fA-F0-9]{64}) [ *](mtd[0-9]+_[a-zA-Z0-9._-]+\.bin)", line)
+        if not match or match[2].lower() in seen:
+            return {}, "格式异常"
+        seen.add(match[2].lower())
+        expected[match[2]] = match[1].lower()
+    return (expected, "") if expected else ({}, "格式异常")
+
+
 def find_file(backup_dir: Path, name: str) -> Path:
-    found = [p for p in backup_dir.iterdir() if re.fullmatch(rf"mtd\d+_{name}\.bin", p.name)]
+    found = [p for p in backup_dir.iterdir() if re.fullmatch(rf"mtd[0-9]+_{name}\.bin", p.name, re.ASCII | re.I)]
     if len(found) != 1:
         raise CheckError(f"备份目录里应该正好有一个 mtd*_{name}.bin，找到 {len(found)} 个")
+    if found[0].name != found[0].name.lower():
+        raise CheckError("备份分区文件名大小写不符合")
     return found[0]
 
 
-def check_sha256(backup_dir: Path, path: Path, data: bytes) -> None:
-    sums = backup_dir / "SHA256SUMS.txt"
-    if not sums.is_file():
-        return
-    for line in sums.read_text(encoding="utf-8").splitlines():
-        digest, _, fname = line.partition("  ")
-        if fname.strip() == path.name and digest.strip().lower() != hashlib.sha256(data).hexdigest():
-            raise CheckError("和备份时记录的 SHA-256 不一致，文件被改过或损坏")
+def read_partition(path: Path, name: str, expected: dict[str, str]) -> bytes:
+    if path.name not in expected:
+        raise CheckError("原始 SHA256SUMS.txt 缺少该分区")
+    st = regular(path)
+    if not 0 < st.st_size <= SIZES[name]:
+        raise CheckError("备份文件大小异常")
+    data = read_file(path, st)
+    if hashlib.sha256(data).hexdigest() != expected[path.name]:
+        raise CheckError("和备份时记录的 SHA-256 不一致")
+    return data
 
 
 def restore_request(ip: str, idx: int, body: bytes, bind_ip: str, progress: bool = False) -> dict:
@@ -269,7 +349,11 @@ def query_good_blocks(ip: str, idx: int, name: str, bind_ip: str) -> int:
 
 def print_slot(backup_dir: Path) -> None:
     try:
-        cmdline = (backup_dir / "proc_cmdline.txt").read_text(encoding="utf-8", errors="replace")
+        path = backup_dir / "proc_cmdline.txt"
+        st = regular(path)
+        if st.st_size > 64 * 1024:
+            return
+        cmdline = read_file(path, st).decode("utf-8", errors="replace")
     except OSError:
         return
     if "root=/dev/mtdblock12" in cmdline:
@@ -286,10 +370,18 @@ def main() -> int:
     ap.add_argument("--only", default=",".join(SIZES), help="只处理这些分区，逗号分隔（默认全部四个）")
     ap.add_argument("--write", action="store_true", help="检查全部通过后写入闪存")
     args = ap.parse_args()
-    backup_dir = Path(args.backup_dir)
     names = [n.strip() for n in args.only.split(",") if n.strip()]
-    if not backup_dir.is_dir() or not names or any(n not in SIZES for n in names):
-        ap.error("备份目录不存在，或者 --only 里有不认识的分区名")
+    if not args.backup_dir.strip() or not names or any(n not in SIZES for n in names):
+        ap.error("备份目录为空，或者 --only 里有不认识的分区名")
+    try:
+        backup_dir = local_directory(args.backup_dir)
+    except (OSError, ValueError):
+        print("无法读取本地备份目录。未连接设备。")
+        return 1
+    expected, issue = read_manifest(backup_dir)
+    if issue:
+        print(f"原始 SHA256SUMS.txt {issue}，未连接设备。请保留原件，不要重新生成清单。")
+        return 1
 
     print(f"=== 1. 检查备份文件（{backup_dir}）===")
     parts, failed = {}, False
@@ -298,8 +390,7 @@ def main() -> int:
         try:
             path = find_file(backup_dir, name)
             label = path.name
-            data = path.read_bytes()
-            check_sha256(backup_dir, path, data)
+            data = read_partition(path, name, expected)
             parts[name] = Partition(name, data)
             print(f"[OK] {label}：{parts[name].note}；备份里有 {parts[name].bad_in_file} 个坏块")
         except (CheckError, OSError) as e:
@@ -336,7 +427,7 @@ def main() -> int:
             bad = SIZES[name] // BLOCK - good
             print(f"[OK] {name}：共 {SIZES[name] // BLOCK} 块，现在有 {bad} 个坏块，数据放得下")
             if part.bad_in_file > bad:
-                print("     [!] 备份里的坏块比现在多。如果备份目录里没有 SHA256SUMS.txt，文件可能不完整，先把输出发到 issue。")
+                print("     [!] 备份里的坏块比现在多。请先核对原始备份，反馈时隐去路径与设备信息。")
         except (CheckError, OSError, RuntimeError, ValueError) as e:
             failed = True
             print(f"[X]  {name}：{e}")
