@@ -2,7 +2,9 @@
 
 基于 [fxfall/ZWRT](https://github.com/fxfall/ZWRT)（ImmortalWrt `25.12-SNAPSHOT` + **Linux 7.3** + **ZFP V4.0 全栈硬件加速**），面向 **中国移动 ZTE ZXHN G7615AV5（FTTR 主网关，vid=104，256 MiB SPI-NAND）** 打造的**免拆机纯 Telnet 自动化全分区备份与刷机套件**（另附实验性的 `ZTE-BootWeb` 网页版 U-Boot 恢复台），统一内置 **高大全版（Full，无 iStore）** 预编译固件与全套免拆工具。
 
-> 📦 **固件更新位置**：新固件在 **[ZWRT-Mod 的 Releases](https://github.com/vhu231/ZWRT-Mod/releases)** 发布，并同步到本仓库的 [Releases](https://github.com/vhu231/ZWRT-G7615AV5/releases) 和 [`firmware/`](firmware) 目录，两边是同一份文件。`firmware/` 里现在是 [`v2026.12.29-2d7fe85ee1`](https://github.com/vhu231/ZWRT-G7615AV5/releases/tag/v2026.12.29-2d7fe85ee1)，更新内容、升级步骤和实测结果都写在[更新日志](changelog/v2026.12.29-2d7fe85ee1.md)里，所有版本的日志在 [`changelog/`](changelog)。
+> 📦 **固件更新位置**：正式版固件在 **[ZWRT-Mod 的 Releases](https://github.com/vhu231/ZWRT-Mod/releases)** 发布，并同步到本仓库的 [Releases](https://github.com/vhu231/ZWRT-G7615AV5/releases) 和 [`firmware/`](firmware) 目录，两边是同一份文件。`firmware/` 里现在是 [`v2026.12.29-2d7fe85ee1`](https://github.com/vhu231/ZWRT-G7615AV5/releases/tag/v2026.12.29-2d7fe85ee1)，更新内容、升级步骤和实测结果都写在[更新日志](changelog/v2026.12.29-2d7fe85ee1.md)里，所有版本的日志在 [`changelog/`](changelog)。
+
+> **12 月 30 日测试版**　[v2026.12.30-a104c1a9a0](https://github.com/vhu231/ZWRT-G7615AV5/releases/tag/v2026.12.30-a104c1a9a0) 适用于已安装 ZWRT 的移动版 G7615AV5（`vid=104`）。默认仍走有线回程。已在一台 Full 和两台 Lite 上保留配置升级。详见[实测记录](https://github.com/vhu231/ZWRT-Mod/blob/next/changelog/v2026.12.30-a104c1a9a0.md)。使用外接硬盘时，升级前请先查看[中文文件名兼容说明](https://github.com/vhu231/ZWRT-Mod/blob/next/changelog/v2026.12.30-be86e0b9d7.md)。
 >
 > **已经在用 ZWRT 的机器升级**：先升级全部 Lite 从光猫，最后升级主光猫。**建议不保留配置**，从 `v2026.12.21-86eb748cca` 或更早的版本升级时尤其如此（Mesh 从 `zte-meshd` 换成了 `zmesh`）。升级前先备份配置，并记下 PON 的 SN / LOID / 密码、宽带账号和 Wi-Fi 设置；PON 发光总开关默认是**开**，所以升级后先拔着光纤，填好 SN 和 PON 模式再插上。
 
