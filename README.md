@@ -301,6 +301,20 @@ zte-boot bootweb && reboot
 
 ## 六、常见问题与进阶用法
 
+**USB 3 读盘中断怎么办？**
+
+如果出现 [#17](https://github.com/vhu231/ZWRT-G7615AV5/issues/17) 的 `HC died`，先用独立的 USB 2 接口。若 USB 3 接口也要使用，可以临时关掉这个接口的 SuperSpeed 通道。反馈者使用原测试脚本在同一接口以 480 Mbps 读完 1 GiB，5000 Mbps 卡死的原因仍在排查。
+
+把 [g7615av5-usb-mode.sh](scripts/g7615av5-usb-mode.sh) 放到路由器的 `/tmp`。如控制器已报错，请先安全断开设备并在空口状态下重启。**切换或恢复前先安全卸载、拔掉 USB 3 接口上的所有设备，等命令结束再插入。**
+
+```sh
+sh /tmp/g7615av5-usb-mode.sh usb2
+```
+
+看到 `superspeed_disable=1` 后再接入支持 USB 2 的设备。运行 `sh /tmp/g7615av5-usb-mode.sh` 查看实际连接速率，`device_speed_mbps=480` 表示已按 USB 2 高速模式连接。仅有禁用位还不能确定协商速率。没有兼容模式的设备可能无法枚举。
+
+恢复时再次清空接口，执行 `sh /tmp/g7615av5-usb-mode.sh restore`，确认 `superspeed_disable=0`。重启也会恢复默认设置。脚本不读写磁盘，不改启动配置。若报错或读回值不符，请保持空口并重启。
+
 - **自定义超管密码**（若某批次不是 `CMCCAdmin / aDm8H%MdA`）：
   ```powershell
   python scripts\flash_g7615av5.py --legacy-initramfs --bind-ip 192.168.1.100 --web-user <账号> --web-pass <密码>
