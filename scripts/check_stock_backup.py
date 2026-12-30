@@ -13,7 +13,10 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
-from restore_stock_bootweb import CheckError, Partition, SIZES
+from restore_stock_bootweb import (
+    BLOCK, FF_BLOCK, SIZES, SLOT_MAGIC, UBI_LAYOUT_VOLUME, VOLUMES,
+    CheckError, Partition, ubi_crc,
+)
 
 
 class Parser(argparse.ArgumentParser):
@@ -97,21 +100,101 @@ def read_manifest(directory):
     return (expected, "") if expected else ({}, "格式异常")
 
 
-def inspect(name, files, expected, issue):
+# Linux drivers/mtd/ubi/ubi-media.h. These are observations about stored
+# records only. Never pick a volume, reconstruct an image or authorize a write.
+VTBL_RECORD = 172
+VTBL_SLOTS = 128
+KNOWN_NAMES = {v: v.decode("ascii") for v in (*VOLUMES.values(), b"kernel", b"rootfs", b"rootfs_data")}
+
+
+def header_ok(header, magic):
+    return (len(header) == 64 and header[:4] == magic and header[4] == 1
+            and ubi_crc(header[:60]) == int.from_bytes(header[60:], "big"))
+
+
+def record_label(record):
+    if ubi_crc(record[:-4]) != int.from_bytes(record[-4:], "big"):
+        return "校验异常"
+    if record[:4] == b"\0" * 4:
+        return "空" if not record[:-4].strip(b"\0") else "字段异常"
+    length = int.from_bytes(record[14:16], "big")
+    if not 1 <= length <= 127 or record[16 + length] or b"\0" in record[16:16 + length]:
+        return "字段异常"
+    return KNOWN_NAMES.get(bytes(record[16:16 + length]), "其他")
+
+
+def layout_summary(data):
+    """Count whole eraseblocks and classify layout records without disclosing raw data."""
+    counts = {"全零": 0, "全FF": 0, "EC": 0, "EC异常": 0, "其他": 0}
+    first = None
+    tables = bad_vid = bad_offsets = 0
+    copies = {}
+    slot0, later = set(), set()
+    for pos in range(0, len(data) - BLOCK + 1, BLOCK):
+        block = data[pos:pos + BLOCK]
+        if not any(block):
+            counts["全零"] += 1
+            continue
+        if block == FF_BLOCK:
+            kind = "全FF"
+        elif block.startswith(b"UBI#"):
+            kind = "EC" if header_ok(block[:64], b"UBI#") else "EC异常"
+        else:
+            kind = "其他"
+        counts[kind] += 1
+        if first is None:
+            first = "原厂头标记" if block.startswith(SLOT_MAGIC) else kind
+        if kind != "EC":
+            continue
+        vid, start = struct.unpack_from(">II", block, 16)
+        if not (64 <= vid and vid + 64 <= start and start + VTBL_RECORD * VTBL_SLOTS <= BLOCK):
+            bad_offsets += 1
+            continue
+        header = block[vid:vid + 64]
+        if header == b"\xff" * 64:
+            continue
+        if not header_ok(header, b"UBI!"):
+            bad_vid += 1
+            continue
+        volume, lnum = struct.unpack_from(">II", block, vid + 8)
+        if volume != UBI_LAYOUT_VOLUME or lnum not in (0, 1):
+            continue
+        tables += 1
+        copies[lnum] = block[start:start + VTBL_RECORD * VTBL_SLOTS]
+        for i in range(VTBL_SLOTS):
+            off = start + i * VTBL_RECORD
+            label = record_label(block[off:off + VTBL_RECORD])
+            if not i:
+                slot0.add(label)
+            elif label != "空":
+                later.add(label)
+    summary = f"首个非零块={first or '无'} " + " ".join(f"{k}={v}" for k, v in counts.items())
+    if len(data) % BLOCK:
+        summary += " 含非整块尾部"
+    summary += f" 偏移异常={bad_offsets} VID异常={bad_vid} 卷表候选={tables}"
+    if tables:
+        summary += " 首项=" + "/".join(sorted(slot0))
+        summary += " 后续项=" + ("/".join(sorted(later)) or "空")
+    if tables == len(copies) == 2:
+        summary += " 两候选记录区字节=" + ("相同" if copies[0] == copies[1] else "不同")
+    return summary
+
+
+def inspect(name, files, expected, issue, *, layout=False):
     matches = [p for p in files if re.fullmatch(rf"mtd[0-9]+_{name}\.bin", p.name, re.ASCII | re.I)]
     if len(matches) != 1:
-        return "-", "未检查", "缺少文件" if not matches else "文件不唯一"
+        return "-", "未检查", "缺少文件" if not matches else "文件不唯一", None
     path = matches[0]
     # The stock restore tool looks up exact names even on case-insensitive filesystems.
     if path.name != path.name.lower():
-        return "-", "未检查", "文件名不符合"
+        return "-", "未检查", "文件名不符合", None
     try:
         st = regular(path)
         if not 0 < st.st_size <= SIZES[name]:
-            return st.st_size, "未检查", "大小异常"
+            return st.st_size, "未检查", "大小异常", None
         data = read_file(path, st)
     except OSError:
-        return "-", "未检查", "文件不可读或为链接"
+        return "-", "未检查", "文件不可读或为链接", None
 
     digest = expected.get(path.name)
     checksum = issue or "缺少该项"
@@ -121,14 +204,17 @@ def inspect(name, files, expected, issue):
         Partition(name, data)
     except (CheckError, struct.error, OverflowError, ValueError):
         # The validator may include raw volume names in its exception text.
-        return len(data), checksum, "不符合"
-    return len(data), checksum, "符合"
+        content = "不符合"
+    else:
+        content = "符合"
+    return len(data), checksum, content, layout_summary(data) if layout else None
 
 
 def main(argv=None):
     parser = Parser(prog="check_stock_backup.py", allow_abbrev=False,
                     description="G7615AV5 本地备份只读检查，不连接设备。")
     parser.add_argument("--backup-dir", required=True, action="append", help="本地备份目录")
+    parser.add_argument("--layout", action="store_true", help="附加不含文件内容的块和卷表分类")
     args = parser.parse_args(argv)
     if len(args.backup_dir) != 1 or not args.backup_dir[0].strip():
         parser.error("backup directory")
@@ -143,10 +229,14 @@ def main(argv=None):
     print("分区 | 字节数 | SHA-256 清单 | 原厂格式")
     passed = True
     for name in SIZES:
-        size, checksum, content = inspect(name, files, expected, issue)
+        size, checksum, content, layout = inspect(name, files, expected, issue, layout=args.layout)
         print(f"{name} | {size} | {checksum} | {content}")
+        if layout:
+            print(f"  {name} | {layout}")
         if checksum != "一致" or content != "符合":
             passed = False
+    if args.layout:
+        print("分类只统计完整块和留存的卷表候选，可能含旧记录，不能据此判断有效布局。")
     print("仅检查本地文件，无法判断设备当前状态或能否安全恢复。")
     return 0 if passed else 1
 
