@@ -1,4 +1,4 @@
-name: Build ZWRT G7615AV5 (Full)
+name: Build ZWRT G7615AV5 (Full, FT security)
 
 on:
   workflow_dispatch:
@@ -6,19 +6,19 @@ on:
       publish_release:
         description: 'Publish GitHub Release with built firmware & tools'
         required: false
-        default: true
+        default: false
         type: boolean
       commit_firmware:
         description: 'Also commit built firmware into repo firmware/ directory'
         required: false
-        default: true
+        default: false
         type: boolean
 
 permissions:
   contents: write
 
 concurrency:
-  group: build-zwrt-g7615av5
+  group: build-zwrt-g7615av5-ft-security
   cancel-in-progress: true
 
 jobs:
@@ -62,9 +62,12 @@ jobs:
           done
           sudo apt-get install -y "${AVAIL[@]}"
 
-      - name: Clone vhu231/ZWRT-Mod (next)
+      - name: Checkout pinned vhu231/ZWRT-Mod (verified FT backport baseline)
         run: |
-          git clone --depth 1 -b next https://github.com/vhu231/ZWRT-Mod.git zwrt
+          git init zwrt
+          git -C zwrt remote add origin https://github.com/vhu231/ZWRT-Mod.git
+          git -C zwrt fetch --depth 1 origin 5adc4086df9de586b1835f9f056aa054e6fc0a3a
+          git -C zwrt checkout --detach FETCH_HEAD
           cd zwrt
           SHORT_SHA=$(git rev-parse --short=10 HEAD)
           COMMIT_MSG=$(git log -1 --pretty=%s)
@@ -253,9 +256,11 @@ jobs:
           CONFIG_PACKAGE_autosamba=y
 
           # USB host networking: RNDIS/NCM tethered devices and USB Ethernet adapters
+          CONFIG_PACKAGE_kmod-usb-net=y
           CONFIG_PACKAGE_kmod-usb-net-rndis=y
           CONFIG_PACKAGE_kmod-usb-net-cdc-ncm=y
           CONFIG_PACKAGE_kmod-usb-net-cdc-ether=y
+          CONFIG_PACKAGE_usbutils=y
 
           # CLI utilities
           CONFIG_PACKAGE_bash=y
@@ -271,7 +276,32 @@ jobs:
           EOF
 
           make defconfig
-          python3 scripts/zwrt-security-check.py --report tmp/security-check.txt
+
+          # Check required packages before compilation.
+          usb_packages=(kmod-usb-net kmod-usb-net-cdc-ether kmod-usb-net-cdc-ncm kmod-usb-net-rndis usbutils)
+          for pkg in "${usb_packages[@]}"; do
+            grep -Fxq "CONFIG_PACKAGE_${pkg}=y" .config || { echo "::error::Required Full package missing: ${pkg}"; exit 1; }
+          done
+          hostap_dir=package/network/services/hostapd
+          grep -Fxq 'PKG_SOURCE_VERSION:=ca266cc24d8705eb1a2a0857ad326e48b1408b20' "$hostap_dir/Makefile"
+          grep -Fxq 'CONFIG_PACKAGE_wpad-openssl=y' .config
+          wifi_variants=$(grep -E '^CONFIG_PACKAGE_(wpad|hostapd|wpa-supplicant)(-[^=]+)?=y$' .config | grep -Ev '^CONFIG_PACKAGE_(hostapd-common|hostapd-utils|wpad-openssl)=y$' || true)
+          if [ -n "$wifi_variants" ]; then
+            echo "::error::Additional wireless package selected; review CVE-2026-162675 applicability"; exit 1
+          fi
+          # Reject any P2P/P2P2 enablement rather than silently accepting the exception.
+          if grep -hvE '^[[:space:]]*#' "$hostap_dir/files/hostapd-full.config" "$hostap_dir/files/wpa_supplicant-full.config" "$hostap_dir/Makefile" \
+              | grep -E '(^|[[:space:]])CONFIG_P2P(2)?[[:space:]]*=[[:space:]]*(y|1)([[:space:]]|$)' >/dev/null; then
+            echo "::error::P2P is enabled; do not accept CVE-2026-162675"; exit 1
+          fi
+          printf '\n%s\n' 'hostapd CVE-2026-162675 2025.08.26~ca266cc24d8705eb1a2a0857ad326e48b1408b20 P2P/P2P2 not compiled in guarded wpad-full-openssl configuration; verify compiler flags after build.' >> scripts/zwrt-security-exceptions.txt
+
+          # Backport the actual upstream FT change and verify application prior to strict check.
+          cp ../toolkit/patches/hostapd/951-CVE-2026-162676-ft-reserve-ric-response-buffer.patch "$hostap_dir/patches/"
+          make package/network/services/hostapd/prepare V=s
+          find build_dir -path '*/src/ap/ieee802_11.c' -type f -exec grep -lF 'Each RDIE and TSPEC in the RIC Response' {} + | grep -q .
+          python3 scripts/zwrt-security-check.py --mode strict --report tmp/security-check.txt
+          cp tmp/security-check.txt ../release_assets/security-check.txt
           rm -f bin/targets/zte/zx279133/*g7615av5*squashfs* bin/targets/zte/zx279133/*g7615av5*.manifest
           make download -j"$(nproc)"
           bash ../toolkit/scripts/apply_bootweb_support.sh --with-userland .
@@ -280,6 +310,17 @@ jobs:
 
           cp -v bin/targets/zte/zx279133/*g7615av5*squashfs-sysupgrade.bin ../release_assets/zwrt-g7615av5-full-squashfs-sysupgrade.bin
           cp -v bin/targets/zte/zx279133/*g7615av5*.manifest ../release_assets/zwrt-g7615av5-full.manifest
+          for pkg in "${usb_packages[@]}"; do
+            grep -Eq "^${pkg}[[:space:]]" ../release_assets/zwrt-g7615av5-full.manifest || { echo "::error::Required Full package missing from manifest: ${pkg}"; exit 1; }
+          done
+          mapfile -t wpad_flags < <(find build_dir -type f -path '*/hostapd*/.cflags')
+          [ "${#wpad_flags[@]}" -gt 0 ] || { echo "::error::Unable to verify actual wpad build flags"; exit 1; }
+          for flags in "${wpad_flags[@]}"; do
+            if grep -Eq '(^|[[:space:]])-DCONFIG_P2P(2)?([=[:space:]]|$)' "$flags"; then
+              echo "::error::P2P appears in actual wpad flags; CVE exception invalid"; exit 1
+            fi
+          done
+          echo "Verified Full manifest and P2P-free wpad build flags."
 
       # Save caches right after the build, so a later failure (release/commit) does not discard them.
       - name: Save dl/ source downloads
