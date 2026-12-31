@@ -171,6 +171,11 @@ CONFIG_PACKAGE_ntfs3-mount=y
 CONFIG_PACKAGE_automount=y
 CONFIG_PACKAGE_autosamba=y
 
+# USB host networking: RNDIS/NCM tethered devices and USB Ethernet adapters
+CONFIG_PACKAGE_kmod-usb-net-rndis=y
+CONFIG_PACKAGE_kmod-usb-net-cdc-ncm=y
+CONFIG_PACKAGE_kmod-usb-net-cdc-ether=y
+
 # CLI utilities
 CONFIG_PACKAGE_bash=y
 CONFIG_PACKAGE_unzip=y
