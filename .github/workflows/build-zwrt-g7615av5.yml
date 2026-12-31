@@ -19,7 +19,7 @@ permissions:
 
 concurrency:
   group: build-zwrt-g7615av5
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -388,25 +388,54 @@ jobs:
       - name: Commit updated firmware into repo firmware/ directory
         if: ${{ inputs.commit_firmware != false }}
         run: |
+          set -e
           cd toolkit
-          rm -rf firmware/lite firmware/full
-          mkdir -p firmware/lite
-
-          cp -f ../release_assets/zwrt-g7615av5-transit-initramfs.itb firmware/zwrt-zte-zx279133-zte_g7615av5-initramfs.itb
-          cp -f ../release_assets/zwrt-g7615av5-full-squashfs-sysupgrade.bin firmware/zwrt-zte-zx279133-zte_g7615av5-squashfs-sysupgrade.bin
-          cp -f ../release_assets/zwrt-g7615av5-full.manifest firmware/zwrt-zte-zx279133-zte_g7615av5.manifest
-          (cd firmware && sha256sum zwrt-* > sha256sums)
-          cp -f ../release_assets/zwrt-g7615av5-lite-squashfs-sysupgrade.bin firmware/lite/zwrt-zte-zx279133-zte_g7615av5-lite-squashfs-sysupgrade.bin
-          cp -f ../release_assets/zwrt-g7615av5-lite.manifest firmware/lite/zwrt-zte-zx279133-zte_g7615av5-lite.manifest
-          (cd firmware/lite && sha256sum zwrt-* > sha256sums)
-
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A firmware/
+
+          prepare_firmware_commit() {
+            rm -rf firmware/lite firmware/full
+            mkdir -p firmware/lite
+
+            cp -f ../release_assets/zwrt-g7615av5-transit-initramfs.itb firmware/zwrt-zte-zx279133-zte_g7615av5-initramfs.itb
+            cp -f ../release_assets/zwrt-g7615av5-full-squashfs-sysupgrade.bin firmware/zwrt-zte-zx279133-zte_g7615av5-squashfs-sysupgrade.bin
+            cp -f ../release_assets/zwrt-g7615av5-full.manifest firmware/zwrt-zte-zx279133-zte_g7615av5.manifest
+            (cd firmware && sha256sum zwrt-* > sha256sums)
+            cp -f ../release_assets/zwrt-g7615av5-lite-squashfs-sysupgrade.bin firmware/lite/zwrt-zte-zx279133-zte_g7615av5-lite-squashfs-sysupgrade.bin
+            cp -f ../release_assets/zwrt-g7615av5-lite.manifest firmware/lite/zwrt-zte-zx279133-zte_g7615av5-lite.manifest
+            (cd firmware/lite && sha256sum zwrt-* > sha256sums)
+
+            git add -A firmware/
+          }
+
+          git fetch origin main
+          git switch -C firmware-update origin/main
+          prepare_firmware_commit
+
           if git diff --cached --quiet; then
             echo "No firmware changes to commit."
           else
             git commit -m "chore(firmware): auto-update Full & Lite from vhu231/ZWRT-Mod@${UPSTREAM_SHA} [skip ci]"
-            git pull --rebase origin main
-            git push origin HEAD:main
+
+            for attempt in 1 2 3; do
+              if git push origin HEAD:main; then
+                echo "Firmware committed to main."
+                exit 0
+              fi
+
+              echo "Push rejected (attempt ${attempt}); refreshing main and rebuilding the firmware commit..."
+              git fetch origin main
+              git switch -C firmware-update origin/main
+              prepare_firmware_commit
+
+              if git diff --cached --quiet; then
+                echo "The latest main already contains these firmware artifacts."
+                exit 0
+              fi
+
+              git commit -m "chore(firmware): auto-update Full & Lite from vhu231/ZWRT-Mod@${UPSTREAM_SHA} [skip ci]"
+            done
+
+            echo "Failed to push firmware after 3 attempts." >&2
+            exit 1
           fi
