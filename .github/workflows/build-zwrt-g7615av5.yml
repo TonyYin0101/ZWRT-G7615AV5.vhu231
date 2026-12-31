@@ -48,10 +48,10 @@ jobs:
             bzip2 ccache clang cmake cpio curl device-tree-compiler fastjar flex gawk gettext
             git gnutls-dev gperf haveged help2man intltool libelf-dev libglib2.0-dev
             libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev
-            libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz
-            ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply
-            python3-docutils python3-pyelftools qemu-utils re2c rsync scons squashfs-tools
-            subversion swig texinfo unzip vim wget xmlto xxd zlib1g-dev zstd file
+            libreadline-dev libssl-dev libtool libyaml-dev libz-dev libncurses-dev
+            lld llvm lrzsz ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip
+            python3-ply python3-docutils python3-pyelftools qemu-utils re2c rsync scons
+            squashfs-tools subversion swig texinfo unzip vim wget xmlto xxd zlib1g-dev zstd file
             gcc-multilib g++-multilib lib32gcc-s1 libc6-dev-i386
           )
           AVAIL=()
@@ -347,8 +347,8 @@ jobs:
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" release_assets/* --clobber
           else
-            gh release create "${TAG}" release_assets/* \
-              --title "ZWRT G7615AV5 ${TAG} (Full)" \
+            gh release create "${TAG}" release_assets/* \\
+              --title "ZWRT G7615AV5 ${TAG} (Full)" \\
               --notes "${NOTES}"
           fi
 

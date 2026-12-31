@@ -154,7 +154,7 @@ zwrt_as_builder() {
   fi
 }
 
-# --- runs as BUILD_USER ---------------------------------------------------------------
+# --- runs as BUILD_USER inside BUILD_DIR -----------------------------------------------
 zwrt_prepare_source() {
   mkdir -p "$BUILD_DIR"
   if [ -n "$ZWRT_SRC" ]; then
@@ -213,7 +213,7 @@ PY
   else
     cat >&2 <<EOF
 [ERROR] $BUILD_DIR already exists but was not created by this script, so it will not be
-        overwritten. Either:
+overwritten. Either:
           - build from that tree:        ZWRT_SRC=/path/to/your/ZWRT  (it is rsync'ed in), or
           - use another directory:       BUILD_DIR=\$HOME/zwrt-build-g7615av5, or
           - delete / rename $BUILD_DIR and run again.
@@ -318,7 +318,6 @@ zwrt_collect() {  # $1 = subdir (or . for flat firmware/), $2 = glob, $3 = canon
   mapfile -t matches < <(compgen -G "$BUILD_DIR/$ZWRT_OUT_SUBDIR/$2" || true)
   [ "${#matches[@]}" -ge 1 ] || zwrt_die "Build finished but no '$2' was produced in $BUILD_DIR/$ZWRT_OUT_SUBDIR"
   [ "${#matches[@]}" -eq 1 ] || echo "[!] Several files match '$2', using ${matches[-1]##*/}"
-  mkdir -p "$out"
   cp -f "${matches[-1]}" "$out/$3"
   echo "[+] ${out#$REPO_DIR/}/$3  <-  ${matches[-1]##*/}"
 }
