@@ -267,6 +267,13 @@ jobs:
           CONFIG_PACKAGE_ucode-mod-socket=y
           CONFIG_PACKAGE_ss=y
 
+          # USB networking (Host: CDC Ethernet / NCM / RNDIS) and lsusb diagnostics
+          CONFIG_PACKAGE_kmod-usb-net=y
+          CONFIG_PACKAGE_kmod-usb-net-cdc-ether=y
+          CONFIG_PACKAGE_kmod-usb-net-cdc-ncm=y
+          CONFIG_PACKAGE_kmod-usb-net-rndis=y
+          CONFIG_PACKAGE_usbutils=y
+
           # USB storage & filesystems
           CONFIG_PACKAGE_kmod-usb-storage=y
           CONFIG_PACKAGE_kmod-usb-storage-extras=y
@@ -294,6 +301,11 @@ jobs:
           EOF
 
           make defconfig
+          # Fail early if dependency resolution drops any required USB networking package.
+          usb_packages=(kmod-usb-net kmod-usb-net-cdc-ether kmod-usb-net-cdc-ncm kmod-usb-net-rndis usbutils)
+          for pkg in "${usb_packages[@]}"; do
+            grep -Fxq "CONFIG_PACKAGE_${pkg}=y" .config || { echo "::error::Required Full package missing from .config: ${pkg}"; exit 1; }
+          done
           # Keep emitting the security report while allowing builds to proceed
           # for CVEs that upstream has not assigned a fixed version to yet.
           python3 scripts/zwrt-security-check.py --mode warn --report tmp/security-check.txt
@@ -305,6 +317,11 @@ jobs:
 
           cp -v bin/targets/zte/zx279133/*g7615av5*squashfs-sysupgrade.bin ../release_assets/zwrt-g7615av5-full-squashfs-sysupgrade.bin
           cp -v bin/targets/zte/zx279133/*g7615av5*.manifest ../release_assets/zwrt-g7615av5-full.manifest
+          # Check the actual Full image manifest before packaging or publishing.
+          for pkg in "${usb_packages[@]}"; do
+            grep -Eq "^${pkg}[[:space:]]" ../release_assets/zwrt-g7615av5-full.manifest || { echo "::error::Required Full package missing from manifest: ${pkg}"; exit 1; }
+          done
+          echo "Verified USB networking packages and usbutils in the Full manifest."
 
       - name: Build Stage 3 - Lite edition (FTTR slave)
         run: |
